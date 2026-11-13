@@ -53,6 +53,12 @@ node aios/uitrol/uitrol.ts nieuwe site <client_id> <domein>
 - De Access-applicatie laat alleen het servicetoken van die klant door; de deploy gebruikt die app
   (`TEAM_DOMAIN` + `POLICY_AUD`) in plaats van de e-mailpolicy van open-seo.
 - De installatie krijgt nooit onze DataForSEO-sleutel, maar een klanttoken en het adres van de kostenmeter.
+- AI-zichtbaarheid (de instelstap en het voorstellen van prompts) vraagt een taalmodel via OpenRouter. Zonder
+  sleutel mislukt die stap, en open-seo toont dan een melding over gebruikscredits die de verkeerde kant op wijst
+  (13-11). De installatie krijgt de sleutel uit Doppler: `SEO_<ID>_OPENROUTER_API_KEY`, per klant, in het
+  dashboard van OpenRouter gemaakt met een limiet in dollars per maand. Die limiet is het plafond, want deze kosten
+  lopen niet via de kostenmeter. `SEO_OPENROUTER_MODEL` kiest een ander model, voor alle klanten. Of de sleutel
+  aankwam, zegt de statuspagina van de installatie: `/seo/api/health` door de SEO-poort, onder `ai`.
 - Telemetrie staat uit. Herhalen mag: wat er al staat, blijft staan.
 - Beide schrijven klant en site naar het Supabase-project AI OS (`platform.klanten`, `seo.installatie`,
   `seo.site`; migraties in Re-Positive/seo-engine, `db/`). Alleen de klantnaam van een Resketch-klant komt

@@ -80,6 +80,8 @@ export function dopplerNamen(klant: string) {
     authSecret: `SEO_${id}_AUTH_SECRET`,
     // Versleutelt de Shopify-crawlersignaturen (CRAWLER_ACCESS_SECRET). Blijft om dezelfde reden gelijk.
     crawlerSecret: `SEO_${id}_CRAWLER_SECRET`,
+    // De sleutel van OpenRouter voor AI-zichtbaarheid (OPENROUTER_API_KEY), per klant, met een maandlimiet.
+    openrouterSleutel: `SEO_${id}_OPENROUTER_API_KEY`,
   };
 }
 

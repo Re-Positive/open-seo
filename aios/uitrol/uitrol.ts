@@ -178,6 +178,22 @@ function crawlerVoor(klant: string) {
   return [`CRAWLER_ACCESS_SECRET=${geheim}`];
 }
 
+// AI-zichtbaarheid (GEO): de instelstap en het voorstellen van prompts vragen een taalmodel via OpenRouter
+// (besluit 13-11-2026, 02-resketch/decisions/log.md). Zonder sleutel mislukt die stap, met een melding die naar
+// gebruikscredits wijst. Elke klant heeft een eigen sleutel met een maandlimiet in dollars. Die limiet is het
+// plafond: deze kosten lopen niet via de kostenmeter. De sleutel wordt in het dashboard van OpenRouter gemaakt en
+// staat in Doppler; de uitrol maakt hem niet zelf. Zonder sleutel verandert er niets aan de installatie.
+// SEO_OPENROUTER_MODEL kiest een ander model dan dat van open-seo, voor alle klanten.
+function openrouterVoor(klant: string) {
+  const sleutel = dopplerGet(dopplerNamen(klant).openrouterSleutel);
+  if (!sleutel) return [];
+  const model = dopplerGet("SEO_OPENROUTER_MODEL");
+  return [
+    `OPENROUTER_API_KEY=${sleutel}`,
+    ...(model ? [`OPENROUTER_MODEL=${model}`] : []),
+  ];
+}
+
 function bouwEnDeploy(
   stage: string,
   subdomein: string,
@@ -348,7 +364,7 @@ async function nieuweKlant(klant: string, eersteSite?: string) {
     app.aud,
     workers.some((w) => w.id === "alchemy-state-store"),
     await meterVoor(klant),
-    [...googleVoor(klant), ...crawlerVoor(klant)],
+    [...googleVoor(klant), ...crawlerVoor(klant), ...openrouterVoor(klant)],
   );
   const projectId = await zorgVoorProject(stage, domein);
 
@@ -413,7 +429,7 @@ async function deployKlant(klant: string, bouwen: boolean) {
     app.aud,
     true,
     await meterVoor(klant),
-    [...googleVoor(klant), ...crawlerVoor(klant)],
+    [...googleVoor(klant), ...crawlerVoor(klant), ...openrouterVoor(klant)],
     bouwen,
   );
   await toets(installatie.url, installatie.clientId, installatie.clientSecret);
