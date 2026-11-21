@@ -16,9 +16,10 @@
 // 6. De Worker-URL naar Doppler, en de toets: zonder token 403, met token laadt /seo.
 // 7. Klant en site in de AI OS (platform.klanten, seo.installatie, seo.site), zodat de SEO-poort ze kent.
 //
-// `bijwerken <tag>` (seo-engine#20) merget een release van open-seo in de fork, draait de tests,
-// zet nieuwe teksten klaar in de woordenlijst, rolt uit bij Re:Positive met de rooktest door de SEO-poort,
-// en pas als die slaagt bij de andere klanten. Daarna gaat de fork naar origin.
+// `bijwerken <tag>` (seo-engine#20) merget een release van open-seo in de fork, legt zijn pagina's naast het
+// SEO-menu van de AI OS (de padencontrole van ai-os-beheer; vraagt die een besluit, dan stopt het daar), draait
+// de tests, zet nieuwe teksten klaar in de woordenlijst, rolt uit bij Re:Positive met de rooktest door de
+// SEO-poort, en pas als die slaagt bij de andere klanten. Daarna gaat de fork naar origin.
 //
 // `nieuwe site` (seo-engine#18) voegt bij een klant met een installatie een site toe: een project in zijn
 // D1, en een rij in seo.site met het project-id. In de AI OS staat hij daarna in het keuzemenu van de
@@ -39,7 +40,14 @@ import {
   stageVan,
 } from "./cloudflare.ts";
 import { klanttoken } from "../meter/meter.ts";
-import { AI_OS, AI_OS_ORIGIN, aiOsSql } from "./aios.ts";
+import {
+  AI_OS,
+  AI_OS_ORIGIN,
+  aiOsSql,
+  padenControle,
+  padenOordeel,
+  type PadenUitkomst,
+} from "./aios.ts";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 // DataForSEO: Nederland en Nederlands.
@@ -485,11 +493,35 @@ async function bijwerken(tag: string) {
       : `${tag} gemerged.`,
   );
 
-  // 2. Hun tests en de onze, voordat er iets live gaat.
+  // 2. De pagina's naast het SEO-menu van de AI OS. Dat menu staat in ai-os-beheer, niet hier: kreeg open-seo
+  // er een pagina bij die nergens een plek heeft, botst er een met een eigen pagina van de AI OS, of wijst een
+  // regel van het menu naar een pagina die weg is, dan stopt het hier, voordat er iets live gaat.
+  let paden: PadenUitkomst;
+  try {
+    paden = padenControle(ROOT);
+  } catch (fout) {
+    paden = { code: 3, verslag: (fout as Error).message, stand: "onbekend" };
+  }
+  console.log(
+    `\nDe pagina's naast het SEO-menu (ai-os-beheer ${paden.stand}):\n${paden.verslag}\n`,
+  );
+  const oordeel = padenOordeel(
+    paden.code,
+    process.env.AIOS_PADEN === "overslaan",
+  );
+  if (!oordeel.door) {
+    throw new Error(
+      `${oordeel.melding} De merge van ${tag} staat alleen lokaal op aios en is nergens uitgerold; ` +
+        `terug: git reset --hard ${voor.slice(0, 8)}.`,
+    );
+  }
+  console.log(oordeel.melding);
+
+  // 3. Hun tests en de onze, voordat er iets live gaat.
   draai("pnpm", ["exec", "tsc", "--noEmit"]);
   draai("pnpm", ["exec", "vitest", "run", "--reporter=dot"]);
 
-  // 3. De woordenlijst: nieuwe Engelse teksten komen leeg in nl.json, klaar om te vertalen.
+  // 4. De woordenlijst: nieuwe Engelse teksten komen leeg in nl.json, klaar om te vertalen.
   const lijst = spawnSync("node", [WOORDENLIJST, ROOT, "--schrijf"], {
     encoding: "utf8",
   });
@@ -498,7 +530,7 @@ async function bijwerken(tag: string) {
     lijst.stdout.match(/nog te vertalen:\s+(\d+)/)?.[1] ?? NaN,
   );
 
-  // 4. Eerst Re:Positive, met de rooktest door de SEO-poort. Faalt die, dan stopt het hier.
+  // 5. Eerst Re:Positive, met de rooktest door de SEO-poort. Faalt die, dan stopt het hier.
   await deployKlant(EERST, true);
   if (!rooktest()) {
     throw new Error(
@@ -507,7 +539,7 @@ async function bijwerken(tag: string) {
     );
   }
 
-  // 5. Daarna de andere klanten (seo.installatie in de AI OS), met dezelfde build.
+  // 6. Daarna de andere klanten (seo.installatie in de AI OS), met dezelfde build.
   const anderen = aiOsSql(
     "select client_id from seo.installatie where client_id <> :'eerst' order by client_id;",
     { eerst: EERST },
@@ -522,6 +554,15 @@ async function bijwerken(tag: string) {
       `Woordenlijst: ${nieuw} teksten te vertalen in open-seo-lokaal/schil/nl.json ` +
       `(daarna public/seo-schil/nl.js in ${AI_OS} opnieuw maken).`,
   );
+  // De padencontrole vergelijkt met de stand die in ai-os-beheer is vastgelegd. Na een nieuwe versie hoort die
+  // stand opnieuw vastgelegd, anders meldt de volgende update dezelfde verschillen nog een keer.
+  if (oordeel.nalezen || voor !== git(["rev-parse", "HEAD"])) {
+    console.log(
+      `Pagina's: leg de nieuwe stand vast in een checkout van ai-os-beheer die gelijk is aan origin/main ` +
+        `(node --experimental-strip-types scripts/seo-paden.ts ${ROOT} --leg-vast) en commit de twee bestanden ` +
+        `die veranderen.${oordeel.nalezen ? ` ${oordeel.melding}` : ""}`,
+    );
+  }
 }
 
 // Welke Engelse teksten gebruikers het vaakst zagen, over alle klanten heen (seo-engine#21). De schil

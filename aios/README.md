@@ -77,23 +77,6 @@ Na de uitrol: `pnpm exec playwright test -c aios/playwright.live.config.ts` toet
 
 ## Bijwerken naar een nieuwe versie van open-seo
 
-**Eerst de pagina's nakijken.** Ons SEO-menu staat niet in deze fork maar in ai-os-beheer (`lib/seo/submenu.ts`).
-Krijgt open-seo er een pagina bij, haalt het er een weg of verplaatst het er een, dan weet `bijwerken` dat niet.
-Kijk het na op de tag zelf, vóór `bijwerken`, met het script in ai-os-beheer (de volledige werkwijze en wat elke
-uitkomst betekent: `docs/seo-menu.md` daar, "Na een update van open-seo"):
-
-```bash
-git fetch upstream --tags
-git worktree add /tmp/open-seo-nakijken <tag>
-node --experimental-strip-types <ai-os-beheer>/scripts/seo-paden.ts /tmp/open-seo-nakijken
-git worktree remove /tmp/open-seo-nakijken
-```
-
-Exitcode 0: niets veranderd. 1: lees het verslag na. 2: er is een besluit nodig; pas eerst het menu in ai-os-beheer
-aan en zet dat live. Leg na de uitrol de nieuwe stand vast (`... scripts/seo-paden.ts <deze map> --leg-vast`).
-
-Daarna:
-
 ```bash
 node aios/uitrol/uitrol.ts bijwerken <tag>     # bv. v0.1.14
 ```
@@ -103,13 +86,31 @@ node aios/uitrol/uitrol.ts bijwerken <tag>     # bv. v0.1.14
 1. Toetst dat de fork op `aios` staat met een schone werkmap, haalt `upstream --tags` op en merget de
    tag. Botst de merge, dan draait hij hem terug en noemt hij de bestanden. Conflicten horen alleen in
    bestanden met een `schil:`-commit te zitten.
-2. `tsc --noEmit` en `vitest run`.
-3. De woordenlijst: `open-seo-lokaal/schil/teksten.mjs --schrijf` zet nieuwe Engelse teksten met een lege
+2. **De pagina's naast het SEO-menu.** Ons SEO-menu staat niet in deze fork maar in ai-os-beheer
+   (`lib/seo/submenu.ts`). De padencontrole van die repo (`scripts/seo-paden.ts`, uitleg in
+   `docs/seo-menu.md` daar) legt de pagina's van de fork naast het menu en naast de stand die daar is
+   vastgelegd. Exitcode 0: niets veranderd. 1: er is iets veranderd om na te lezen (een nieuwe pagina onder
+   een bestaande regel, een andere naam in het menu van open-seo); het verslag staat in de uitvoer en de
+   update gaat door. 2: er is eerst een besluit nodig (een nieuwe pagina zonder plek, een botsing met een
+   eigen pagina van de AI OS, of een regel in ons menu die naar een verdwenen pagina wijst); dan stopt het
+   hier en is er nog niets uitgerold. Pas het menu aan in ai-os-beheer, zet dat live en draai `bijwerken`
+   opnieuw. Het script komt uit `origin/main` van ai-os-beheer, niet uit de werkmap van die checkout; kan
+   de controle niet draaien, dan stopt de update ook. `AIOS_PADEN=overslaan` is de bewuste uitweg voor
+   beide gevallen: gebruik hem alleen als je het zelf hebt nagekeken.
+3. `tsc --noEmit` en `vitest run`.
+4. De woordenlijst: `open-seo-lokaal/schil/teksten.mjs --schrijf` zet nieuwe Engelse teksten met een lege
    waarde in `nl.json`. Vertaal ze daar en maak daarna `public/seo-schil/nl.js` in ai-os-beheer opnieuw.
-4. Uitrollen bij Re:Positive (`86c7h8f96`) en de rooktest (`aios/tests-live/rooktest.spec.ts`).
-5. Slaagt die, dan dezelfde build bij de andere klanten uit `seo.installatie`. Faalt hij, dan blijven zij op
+5. Uitrollen bij Re:Positive (`86c7h8f96`) en de rooktest (`aios/tests-live/rooktest.spec.ts`).
+6. Slaagt die, dan dezelfde build bij de andere klanten uit `seo.installatie`. Faalt hij, dan blijven zij op
    de vorige versie.
-6. De fork naar origin, en de top 15 van de gemiste teksten.
+7. De fork naar origin, en de top 15 van de gemiste teksten. Veranderde er iets, dan zegt de laatste regel
+   dat je de nieuwe stand van de pagina's vastlegt in ai-os-beheer
+   (`node --experimental-strip-types scripts/seo-paden.ts <deze map> --leg-vast`, en de twee bestanden
+   committen): anders meldt de volgende update dezelfde verschillen nog een keer.
+
+Wil je vooraf weten wat een nieuwe versie doet zonder iets te mergen, kijk dan op de tag zelf:
+`git worktree add /tmp/open-seo-nakijken <tag>`, daarna de padencontrole op die map (zie `docs/seo-menu.md`
+in ai-os-beheer), en de worktree weer weg.
 
 De **rooktest** loopt door de SEO-poort op os.resketch.nl, met een sessie voor `AIOS_EMAIL` (standaard
 rex@repositive.nl) die `aios/uitrol/aios.ts` maakt. Hij opent elke pagina uit het SEO-menu (de regels in het
