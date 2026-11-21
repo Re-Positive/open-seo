@@ -61,8 +61,14 @@ test("elke pagina uit het SEO-menu laadt zonder fout en zonder OpenSEO", async (
   expect(start?.status()).toBeLessThan(400);
   await expect(page).toHaveURL(/\/seo\/p\/[^/]+/);
   await expect(page.locator("#aios-menu")).toBeVisible();
+  // De pagina's van het menu zijn de regels in het zijmenu én de tabbladen in de kopbalk: een regel met meer
+  // pagina's (Resultaten, Instellingen, Zoektermen, Content) heeft tabbladen, en de poort zet de tabbladen van
+  // elke regel in de kopbalk, ook die nu niet in beeld zijn. Alleen de regels tellen zou te weinig zijn.
+  await expect(page.locator("#aios-kop")).toBeVisible();
   const paden = await page
-    .locator('#aios-menu a.aios-pagina[href^="/seo/"]')
+    .locator(
+      '#aios-menu a.aios-pagina[href^="/seo/"], #aios-kop a.aios-tab[href^="/seo/"]',
+    )
     .evaluateAll((as) => [
       ...new Set(as.map((a) => a.getAttribute("href") ?? "")),
     ]);

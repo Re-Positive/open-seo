@@ -77,6 +77,23 @@ Na de uitrol: `pnpm exec playwright test -c aios/playwright.live.config.ts` toet
 
 ## Bijwerken naar een nieuwe versie van open-seo
 
+**Eerst de pagina's nakijken.** Ons SEO-menu staat niet in deze fork maar in ai-os-beheer (`lib/seo/submenu.ts`).
+Krijgt open-seo er een pagina bij, haalt het er een weg of verplaatst het er een, dan weet `bijwerken` dat niet.
+Kijk het na op de tag zelf, vóór `bijwerken`, met het script in ai-os-beheer (de volledige werkwijze en wat elke
+uitkomst betekent: `docs/seo-menu.md` daar, "Na een update van open-seo"):
+
+```bash
+git fetch upstream --tags
+git worktree add /tmp/open-seo-nakijken <tag>
+node --experimental-strip-types <ai-os-beheer>/scripts/seo-paden.ts /tmp/open-seo-nakijken
+git worktree remove /tmp/open-seo-nakijken
+```
+
+Exitcode 0: niets veranderd. 1: lees het verslag na. 2: er is een besluit nodig; pas eerst het menu in ai-os-beheer
+aan en zet dat live. Leg na de uitrol de nieuwe stand vast (`... scripts/seo-paden.ts <deze map> --leg-vast`).
+
+Daarna:
+
 ```bash
 node aios/uitrol/uitrol.ts bijwerken <tag>     # bv. v0.1.14
 ```
@@ -95,8 +112,8 @@ node aios/uitrol/uitrol.ts bijwerken <tag>     # bv. v0.1.14
 6. De fork naar origin, en de top 15 van de gemiste teksten.
 
 De **rooktest** loopt door de SEO-poort op os.resketch.nl, met een sessie voor `AIOS_EMAIL` (standaard
-rex@repositive.nl) die `aios/uitrol/aios.ts` maakt. Hij opent elke pagina uit het SEO-menu: er mag geen
-foutscherm en nergens "OpenSEO" staan. Daarna zoekt hij op `leadgeneratie`. open-seo houdt dat resultaat 24 uur in zijn
+rex@repositive.nl) die `aios/uitrol/aios.ts` maakt. Hij opent elke pagina uit het SEO-menu (de regels in het
+zijmenu en de tabbladen in de kopbalk): er mag geen foutscherm en nergens "OpenSEO" staan. Daarna zoekt hij op `leadgeneratie`. open-seo houdt dat resultaat 24 uur in zijn
 cache, dus hij kost hoogstens één betaalde call per dag. Los draaien:
 `pnpm exec playwright test -c aios/playwright.live.config.ts rooktest`.
 
