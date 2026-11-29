@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import postgres from "postgres";
 import { meter, type MeterOmgeving } from "./meter.ts";
@@ -16,7 +16,14 @@ const PGBIN = "/opt/homebrew/opt/postgresql@17/bin";
 // Elk testbestand draait in een eigen proces: een eigen poort per proces.
 const POORT = String(5400 + (process.pid % 500));
 const HIER = path.dirname(new URL(import.meta.url).pathname);
-const MIGREER = path.join(HIER, "../../../seo-engine/db/migreer.py");
+// De schema's platform en seo staan sinds 29-11 in Resketch-ai/ai-os-beheer (platform/db en modules/seo/db). De meter
+// vraagt platform/014 (platform.toets_voor en boek_voor). AIOS_BEHEER wijst naar een checkout daarvan; standaard die in
+// 02-resketch/OtherWorlds.
+const AIOS_BEHEER =
+  process.env.AIOS_BEHEER ??
+  path.join(homedir(), "AI-Folders/02-resketch/OtherWorlds/ai-os-beheer");
+const MIGREER = path.join(AIOS_BEHEER, "platform/db/migreer.py");
+const SEO_MIGRATIES = path.join(AIOS_BEHEER, "modules/seo/db/seo");
 export const ONZE_SLEUTEL = Buffer.from("wij@repositive.nl:geheim").toString(
   "base64",
 );
@@ -126,9 +133,9 @@ before(async () => {
     ],
     { stdio: "ignore" },
   );
-  // De schema's platform en seo van het project AI OS, uit Re-Positive/seo-engine (db/), twee keer: idempotent.
+  // De schema's platform en seo van het project AI OS, uit ai-os-beheer (AIOS_BEHEER), twee keer: idempotent.
   for (let i = 0; i < 2; i++) {
-    execFileSync("/opt/homebrew/bin/python3.12", [MIGREER, "platform", "seo"], {
+    execFileSync("/opt/homebrew/bin/python3.12", [MIGREER, "platform", SEO_MIGRATIES], {
       env: { ...process.env, DB_URL: url, PSQL: `${PGBIN}/psql` },
       stdio: "ignore",
     });
