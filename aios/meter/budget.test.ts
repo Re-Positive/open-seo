@@ -90,22 +90,17 @@ test(
 );
 
 test(
-  "melding bij 80% en bij 100%, elk een keer per maand",
+  "de meter meldt geen drempels meer: dat doet de verbruiksronde (K3 stap 4)",
   { skip: !heeftPostgres },
   async () => {
     await budget("melder", 0.07);
     const token = await klanttoken(METER_SLEUTEL, "melder");
     meldingen.length = 0;
-    await vraag(BETAALD, token); // 0.0301 = 43%
+    for (let i = 0; i < 3; i++) await vraag(BETAALD, token); // tot 129%
     assert.deepEqual(meldingen, []);
-    await vraag(BETAALD, token); // 0.0602 = 86%
-    assert.equal(meldingen.length, 1);
-    assert.match(meldingen[0], /melder.*80%.*0,06.*0,07/s);
-    await vraag(BETAALD, token); // 0.0903 = 129%
-    assert.equal(meldingen.length, 2);
-    assert.match(meldingen[1], /melder.*op/s);
-    await vraag(BETAALD, token); // geblokkeerd
-    assert.equal(meldingen.length, 2, "geen herhaling");
+    const [{ n }] =
+      await eigenaar`select count(*)::int as n from platform.maandgrens_melding where client_id = 'melder'`;
+    assert.equal(n, 0);
   },
 );
 

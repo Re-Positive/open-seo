@@ -16,7 +16,7 @@ export type MeterOmgeving = {
   sql: Sql;
   // Boeken gebeurt na het antwoord (ctx.waitUntil in de Worker), zodat grote antwoorden doorstromen.
   naBoeking(boeking: Promise<unknown>): void;
-  // Een melding naar Google Chat (budgetdrempels, seo-engine#17).
+  // Een melding naar Google Chat: een fout in de opzet (geen Maandgrens, betaald maar niet geboekt).
   meld(tekst: string): Promise<void>;
 };
 
@@ -105,70 +105,110 @@ function gratis(pad: string) {
   );
 }
 
-type Stand = { budget: number | null; verbruikt: number };
+// De poort van het platform (platform/014, platform-ADR-0005): platform.toets_voor vóór een betaalde call,
+// platform.boek_voor erna. De meter kent de prijs van een DataForSEO-call niet vooraf, dus toetst hij met de kleinste
+// lijstprijs (één micro-dollar): een call gaat door zolang de Maandgrens nog niet op is, zoals voorheen.
+const LIJSTPRIJS = 0.000001;
 
-async function stand(sql: Sql, clientId: string): Promise<Stand> {
-  const [rij] = await sql<{ budget: string | null; verbruikt: string }[]>`
-    select budget, verbruikt from seo.budget_stand(${clientId})`;
-  return {
-    budget: rij.budget === null ? null : Number(rij.budget),
-    verbruikt: Number(rij.verbruikt),
-  };
+// Wat platform.toets_voor teruggeeft als hij weigert (check_violation met de reden in DETAIL).
+type Weigering = "geen_maandgrens" | "maandgrens_bereikt" | "onbekende_handeling";
+
+function weigering(fout: unknown): Weigering | null {
+  const f = fout as { code?: unknown; detail?: unknown };
+  if (
+    f?.code === "23514" &&
+    (f.detail === "geen_maandgrens" ||
+      f.detail === "maandgrens_bereikt" ||
+      f.detail === "onbekende_handeling")
+  )
+    return f.detail;
+  return null;
 }
 
-const euro = (n: number) => `$${n.toFixed(2).replace(".", ",")}`;
-
-// Na een boeking: bij 80% en bij 100% een melding, elk een keer per maand.
-async function meldDrempels(o: MeterOmgeving, clientId: string) {
-  const s = await stand(o.sql, clientId);
-  if (s.budget === null || s.budget <= 0) return;
-  for (const drempel of [80, 100]) {
-    if (s.verbruikt < (s.budget * drempel) / 100) continue;
-    const [{ nieuw }] = await o.sql<
-      { nieuw: boolean }[]
-    >`select seo.meld_drempel(${clientId}, ${drempel}) as nieuw`;
-    if (!nieuw) continue;
-    await o.meld(
-      drempel === 100
-        ? `AI OS SEO: het zoekdatabudget van klant ${clientId} is op (${euro(s.verbruikt)} van ${euro(s.budget)} deze maand). Betaalde zoekacties staan stil tot de nieuwe maand of een hoger budget.`
-        : `AI OS SEO: klant ${clientId} heeft ${drempel}% van het zoekdatabudget gebruikt (${euro(s.verbruikt)} van ${euro(s.budget)} deze maand).`,
-    );
+// Een fout in de opzet (geen Maandgrens, een pad zonder handeling, de rol mag niet, betaald maar niet geboekt) blijft
+// niet in de log van de Worker hangen: hij gaat ook naar Google Chat. Eén keer per soort, klant en pad per isolate,
+// zodat een reeks calls geen reeks meldingen geeft.
+const gemeld = new Set<string>();
+async function meldOpzet(o: MeterOmgeving, sleutel: string, tekst: string) {
+  if (gemeld.has(sleutel)) return;
+  gemeld.add(sleutel);
+  try {
+    await o.meld(tekst);
+  } catch (fout) {
+    console.error(`melding naar Google Chat mislukt:`, fout);
   }
 }
 
-async function boek(
-  antwoord: Response,
+// null: de call mag door. Anders de reden waarom niet. Een andere fout (de rol mag niet, de database is weg) gaat door.
+async function toets(
+  o: MeterOmgeving,
   clientId: string,
-  endpoint: string,
-  sql: Sql,
-) {
+  pad: string,
+): Promise<Weigering | null> {
+  try {
+    await o.sql`select platform.toets_voor(${clientId}, 'seo', ${pad}, ${LIJSTPRIJS}::numeric)`;
+    return null;
+  } catch (fout) {
+    const w = weigering(fout);
+    if (!w) throw fout;
+    return w;
+  }
+}
+
+type Regel = { bedrag: number; taak: string | null; sleutel: string };
+
+// De regels van een antwoord: per taak met kosten één, anders één voor de hele call. De sleutel is uniek per call
+// (een uuid per verzoek) en per regel, en hetzelfde bij de herhaling van diezelfde boeking.
+async function regelsVan(antwoord: Response): Promise<Regel[]> {
   let body: { cost?: unknown; tasks?: Taak[] };
   try {
     body = await antwoord.json();
   } catch {
-    return;
+    return [];
   }
+  const call = crypto.randomUUID();
   const taken = Array.isArray(body.tasks) ? body.tasks : [];
-  const regels = taken
+  const regels: Regel[] = taken
     .filter((t) => typeof t.cost === "number" && t.cost > 0)
-    .map((t) => ({
-      client_id: clientId,
-      module: "seo",
-      endpoint,
+    .map((t, i) => ({
       bedrag: t.cost as number,
-      taak_id: typeof t.id === "string" ? t.id : null,
+      taak: typeof t.id === "string" ? t.id : null,
+      sleutel: `meter:${call}:${i}`,
     }));
   if (!regels.length && typeof body.cost === "number" && body.cost > 0) {
-    regels.push({
-      client_id: clientId,
-      module: "seo",
-      endpoint,
-      bedrag: body.cost,
-      taak_id: null,
-    });
+    regels.push({ bedrag: body.cost, taak: null, sleutel: `meter:${call}:0` });
   }
-  if (regels.length) {
-    await sql`insert into platform.usage_events ${sql(regels, "client_id", "module", "endpoint", "bedrag", "taak_id")}`;
+  return regels;
+}
+
+// Boekt elke regel via platform.boek_voor, met één herhaling (zelfde sleutel, dus niet dubbel). Lukt het dan nog niet,
+// dan is er betaald zonder boeking: de log en Google Chat zeggen het.
+async function boek(
+  antwoord: Response,
+  clientId: string,
+  endpoint: string,
+  o: MeterOmgeving,
+) {
+  for (const r of await regelsVan(antwoord)) {
+    const boekEen = () =>
+      o.sql`select platform.boek_voor(${clientId}, 'seo', ${endpoint}, ${r.bedrag}::numeric, ${r.taak}, false, ${r.sleutel})`;
+    try {
+      await boekEen();
+    } catch {
+      try {
+        await boekEen();
+      } catch (fout) {
+        console.error(
+          `grootboek: ${endpoint} voor ${clientId} kostte ${r.bedrag} dollar maar is niet geboekt:`,
+          fout,
+        );
+        await meldOpzet(
+          o,
+          `boek:${r.sleutel}`,
+          `AI OS SEO: een DataForSEO-call van klant ${clientId} op ${endpoint} kostte ${r.bedrag} dollar, maar staat niet in het grootboek (${(fout as Error).message}). Een mens loopt dit na.`,
+        );
+      }
+    }
   }
 }
 
@@ -188,14 +228,36 @@ export async function meter(req: Request, o: MeterOmgeving): Promise<Response> {
       { status: 404 },
     );
 
-  // Het plafond: geen budget of een vol budget, dan gaat een betaalde call niet door. Calls die
+  // De Maandgrens: geen grens of een volle grens, dan gaat een betaalde call niet door. Calls die
   // tegelijk lopen, kunnen er samen nog iets overheen gaan; dat ziet het grootboek wel.
   if (!sandbox && !gratis(pad)) {
-    const s = await stand(o.sql, clientId);
-    if (s.budget === null || s.verbruikt >= s.budget) {
-      console.warn(
-        `budget: ${clientId} geweigerd op ${pad} (${s.verbruikt} van ${s.budget ?? "geen budget"})`,
+    let w: Weigering | null;
+    try {
+      w = await toets(o, clientId, pad);
+    } catch (fout) {
+      // De rol mag niet, of de database is weg: niet doorlaten, en niet stil.
+      console.error(`maandgrens: toets voor ${clientId} op ${pad} mislukt:`, fout);
+      await meldOpzet(
+        o,
+        `toets:${clientId}:${(fout as Error).message}`,
+        `AI OS SEO: de meter kon de Maandgrens van klant ${clientId} niet toetsen (${(fout as Error).message}). Betaalde zoekacties van die klant gaan niet door.`,
       );
+      return geweigerd();
+    }
+    if (w) {
+      console.warn(`maandgrens: ${clientId} geweigerd op ${pad} (${w})`);
+      if (w === "geen_maandgrens")
+        await meldOpzet(
+          o,
+          `${w}:${clientId}`,
+          `AI OS SEO: klant ${clientId} heeft geen Maandgrens voor SEO, dus gaan zijn betaalde zoekacties niet door. Zet er een met platform/db/maandgrens.sh.`,
+        );
+      if (w === "onbekende_handeling")
+        await meldOpzet(
+          o,
+          `${w}:${pad}`,
+          `AI OS SEO: ${pad} heeft geen handeling in platform.handelingen, dus gaat hij niet door. Voeg een rij toe.`,
+        );
       return geweigerd();
     }
   }
@@ -218,9 +280,9 @@ export async function meter(req: Request, o: MeterOmgeving): Promise<Response> {
   );
 
   if (!sandbox && antwoord.ok) {
+    // De drempelmelding (80 en 100 procent) doet sinds K3 stap 4 de verbruiksronde in ai-os-beheer, niet de meter.
     o.naBoeking(
-      boek(antwoord.clone(), clientId, pad, o.sql)
-        .then(() => meldDrempels(o, clientId))
+      boek(antwoord.clone(), clientId, pad, o)
         .catch((fout) => {
           console.error(
             `grootboek: boeking voor ${clientId} op ${pad} mislukt:`,
