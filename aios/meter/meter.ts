@@ -23,7 +23,34 @@ export type MeterOmgeving = {
   meld(tekst: string): Promise<void>;
   // Alleen voor toetsen: de pauze vóór een nieuwe poging om te boeken. Standaard een echte timer.
   pauze?(ms: number): Promise<void>;
+  // Alleen voor toetsen: kortere tijdslimieten (ms) dan TOETSLIMIET en BOEKLIMIET, zodat een toets snel blijft.
+  limieten?: { toets?: number; boeken?: number };
 };
+
+// Hoe lang de toets vooraf mag duren: daarna wacht de gebruiker niet langer en krijgt hij de weigering, zoals bij een
+// toets die faalt. Ruim boven een gewone toets (milliseconden via Hyperdrive), ver onder de 30 s van postgres.js.
+export const TOETSLIMIET = 4000;
+// Hoe lang het boeken van één verzoek mag duren, alle regels en pogingen samen. waitUntil geeft na het antwoord ongeveer
+// 30 s; met 20 s blijft er tijd over om de melding naar Google Chat te sturen voordat de Worker wordt afgebroken.
+export const BOEKLIMIET = 20000;
+
+class Tijdslimiet extends Error {}
+
+// Weigert na ms met een Tijdslimiet. De query zelf loopt door: komt hij daarna nog aan, dan is dat bij boek_voor geen
+// probleem (dezelfde sleutel boekt niet dubbel) en bij toets_voor niet te zien.
+async function binnen<T>(p: PromiseLike<T>, ms: number, wat: string): Promise<T> {
+  let klok: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<never>((_, nee) => {
+        klok = setTimeout(() => nee(new Tijdslimiet(`${wat} duurde langer dan ${ms} ms`)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(klok);
+  }
+}
 
 type Taak = { id?: unknown; cost?: unknown };
 
@@ -151,7 +178,11 @@ async function toets(
   pad: string,
 ): Promise<Weigering | null> {
   try {
-    await o.sql`select platform.toets_voor(${clientId}, 'seo', ${pad}, ${LIJSTPRIJS}::numeric)`;
+    await binnen(
+      o.sql`select platform.toets_voor(${clientId}, 'seo', ${pad}, ${LIJSTPRIJS}::numeric)`,
+      o.limieten?.toets ?? TOETSLIMIET,
+      "de toets",
+    );
     return null;
   } catch (fout) {
     const w = weigering(fout);
@@ -164,11 +195,23 @@ type Regel = { bedrag: number; taak: string | null; sleutel: string };
 
 // De regels van een antwoord: per taak met kosten één, anders één voor de hele call. De sleutel is uniek per call
 // (een uuid per verzoek) en per regel, en hetzelfde bij de herhaling van diezelfde boeking.
-async function regelsVan(antwoord: Response): Promise<Regel[]> {
+async function regelsVan(
+  antwoord: Response,
+  clientId: string,
+  endpoint: string,
+  o: MeterOmgeving,
+): Promise<Regel[]> {
   let body: { cost?: unknown; tasks?: Taak[] };
   try {
     body = await antwoord.json();
-  } catch {
+  } catch (fout) {
+    // Geen JSON: wat DataForSEO rekende is niet te lezen, dus misschien betaald zonder boeking. Niet stil laten.
+    console.error(`grootboek: antwoord voor ${clientId} op ${endpoint} is geen JSON, niets geboekt:`, fout);
+    await meldOpzet(
+      o,
+      `json:${clientId}:${endpoint}`,
+      `AI OS SEO: het antwoord van DataForSEO voor klant ${clientId} op ${endpoint} was geen JSON (${(fout as Error).message}), dus de meter kon niet zien wat er gerekend is en heeft niets geboekt. Kijk in het DataForSEO-dashboard of er kosten waren en boek die met de hand na.`,
+    );
     return [];
   }
   const call = crypto.randomUUID();
@@ -194,6 +237,9 @@ const wacht = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 // Boekt elke regel via platform.boek_voor, en bij een fout nog twee keer na een pauze (zelfde sleutel, dus niet dubbel).
 // Lukt het dan nog niet, dan is er betaald zonder boeking en is die boeking zoek: de log en Google Chat geven alles om hem
 // met de hand na te boeken (klant, endpoint, bedrag, taak, sleutel en tijd, plus de aanroep zelf).
+// Alles samen mag niet langer duren dan BOEKLIMIET: een database die hangt (niet weigert) zou anders de tijd van waitUntil
+// opmaken voordat er iets gemeld is. Loopt de limiet af, dan krijgt elke regel die nog niet zeker geboekt is dezelfde
+// melding, met erbij dat hij mogelijk toch geboekt is (een poging kan nog onderweg zijn).
 async function boek(
   antwoord: Response,
   clientId: string,
@@ -201,31 +247,58 @@ async function boek(
   o: MeterOmgeving,
 ) {
   const pauze = o.pauze ?? wacht;
-  for (const r of await regelsVan(antwoord)) {
-    const tijd = new Date().toISOString();
-    const boekEen = () =>
-      o.sql`select platform.boek_voor(${clientId}, 'seo', ${endpoint}, ${r.bedrag}::numeric, ${r.taak}, false, ${r.sleutel})`;
-    let fout: unknown = null;
-    for (let poging = 0; poging <= BOEKPAUZES.length; poging++) {
-      if (poging > 0) await pauze(BOEKPAUZES[poging - 1]);
-      try {
-        await boekEen();
-        fout = null;
-        break;
-      } catch (e) {
-        fout = e;
-      }
-    }
-    if (fout === null) continue;
+  const regels = await regelsVan(antwoord, clientId, endpoint, o);
+  // Wanneer elke regel aan de beurt kwam, en welke klaar zijn: zeker geboekt, of al gemeld als definitief mislukt.
+  const tijden = new Map<Regel, string>();
+  const klaar = new Set<Regel>();
+  let verlopen = false;
+
+  const meldNietGeboekt = (r: Regel, tijd: string, fout: unknown, mogelijk: boolean) => {
     const q = (s: string | null) => (s === null ? "null" : `'${s.replaceAll("'", "''")}'`);
     const naboeken = `select platform.boek_voor(${q(clientId)}, 'seo', ${q(endpoint)}, ${r.bedrag}, ${q(r.taak)}, false, ${q(r.sleutel)})`;
     const wat = `klant ${clientId}, endpoint ${endpoint}, bedrag ${r.bedrag} dollar, taak ${r.taak ?? "geen"}, sleutel ${r.sleutel}, tijd ${tijd}`;
-    console.error(`grootboek: niet geboekt na ${BOEKPAUZES.length + 1} pogingen (${wat}):`, fout);
-    await meldOpzet(
+    const waarom = mogelijk
+      ? `niet bevestigd binnen de tijdslimiet (${(fout as Error).message}); mogelijk staat hij er toch, kijk eerst of de sleutel in platform.usage_events staat`
+      : `ook niet na ${BOEKPAUZES.length + 1} pogingen (${(fout as Error).message})`;
+    console.error(`grootboek: niet geboekt, ${waarom} (${wat}):`, fout);
+    return meldOpzet(
       o,
       `boek:${r.sleutel}`,
-      `AI OS SEO: een DataForSEO-call is betaald maar staat niet in het grootboek, ook niet na ${BOEKPAUZES.length + 1} pogingen (${(fout as Error).message}). ${wat}. Met de hand naboeken als eigenaar (dezelfde sleutel boekt niet dubbel): ${naboeken}`,
+      `AI OS SEO: een DataForSEO-call is betaald maar staat niet in het grootboek, ${waarom}. ${wat}. Met de hand naboeken als eigenaar (dezelfde sleutel boekt niet dubbel): ${naboeken}`,
     );
+  };
+
+  const alles = async () => {
+    for (const r of regels) {
+      if (verlopen) return;
+      const tijd = new Date().toISOString();
+      tijden.set(r, tijd);
+      let fout: unknown = null;
+      for (let poging = 0; poging <= BOEKPAUZES.length; poging++) {
+        if (poging > 0) await pauze(BOEKPAUZES[poging - 1]);
+        if (verlopen) return;
+        try {
+          await o.sql`select platform.boek_voor(${clientId}, 'seo', ${endpoint}, ${r.bedrag}::numeric, ${r.taak}, false, ${r.sleutel})`;
+          fout = null;
+          break;
+        } catch (e) {
+          fout = e;
+        }
+      }
+      if (verlopen) return;
+      klaar.add(r);
+      if (fout !== null) await meldNietGeboekt(r, tijd, fout, false);
+    }
+  };
+
+  try {
+    await binnen(alles(), o.limieten?.boeken ?? BOEKLIMIET, "het boeken");
+  } catch (fout) {
+    if (!(fout instanceof Tijdslimiet)) throw fout;
+    verlopen = true;
+    const nu = new Date().toISOString();
+    for (const r of regels)
+      if (!klaar.has(r)) await meldNietGeboekt(r, tijden.get(r) ?? nu, fout, true);
   }
 }
 

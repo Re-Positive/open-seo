@@ -96,6 +96,11 @@ export const meldingen: string[] = [];
 export const pauzes: number[] = [];
 // Google Chat die nooit antwoordt (`hangt`), en wat er in een boekpauze gebeurt.
 export const chat: { hangt: boolean; naPauze: (() => Promise<unknown>) | null } = { hangt: false, naPauze: null };
+// Kortere tijdslimieten voor een toets (leeg: die van productie). En de database-URL, voor een eigen verbinding die een
+// tabel op slot zet, en hoe lang de laatste vraag() op het antwoord wachtte (zonder de boeking erna).
+export const limieten: { toets?: number; boeken?: number } = {};
+export let dbUrl = "";
+export const laatste = { antwoordMs: 0 };
 
 async function luister(s: http.Server) {
   await new Promise<void>((r) => s.listen(0, "127.0.0.1", () => r()));
@@ -126,6 +131,7 @@ before(async () => {
     { env, stdio: "ignore" },
   );
   const url = `postgres://test@127.0.0.1:${POORT}/postgres`;
+  dbUrl = url;
   execFileSync(
     `${PGBIN}/psql`,
     [
@@ -166,6 +172,7 @@ before(async () => {
       pauzes.push(ms);
       await chat.naPauze?.();
     },
+    limieten,
   };
   // Een boeking hoort bij een klant in platform.klanten (foreign key).
   await eigenaar`insert into platform.klanten (client_id, naam)
@@ -196,6 +203,7 @@ export async function vraag(
     "content-type": "application/json",
   };
   if (token) headers.authorization = `Basic ${token}`;
+  const start = Date.now();
   const r = await meter(
     new Request(`https://meter.example${pad}`, {
       method: "POST",
@@ -205,6 +213,7 @@ export async function vraag(
     }),
     omgeving,
   );
+  laatste.antwoordMs = Date.now() - start;
   await Promise.all(boekingen.splice(0));
   return r;
 }

@@ -24,6 +24,9 @@ export default {
       max: 1,
       prepare: false,
       fetch_types: false,
+      // In seconden. Hyperdrive staat naast de Worker en verbindt normaal binnen een tel; 3 s laat drie boekpogingen
+      // ruim binnen BOEKLIMIET passen, waar de standaard van 30 s de hele waitUntil opmaakt.
+      connect_timeout: 3,
     });
     return meter(req, {
       dataforseoUrl: DATAFORSEO,
