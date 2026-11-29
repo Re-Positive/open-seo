@@ -92,6 +92,10 @@ const sandbox = nepDataForSeo("sandbox");
 let omgeving: MeterOmgeving;
 const boekingen: Promise<unknown>[] = [];
 export const meldingen: string[] = [];
+// De pauzes vóór een nieuwe boekpoging, in ms. `naPauze` draait in elke pauze (een toets herstelt daar de database).
+export const pauzes: number[] = [];
+// Google Chat die nooit antwoordt (`hangt`), en wat er in een boekpauze gebeurt.
+export const chat: { hangt: boolean; naPauze: (() => Promise<unknown>) | null } = { hangt: false, naPauze: null };
 
 async function luister(s: http.Server) {
   await new Promise<void>((r) => s.listen(0, "127.0.0.1", () => r()));
@@ -152,8 +156,15 @@ before(async () => {
     meterSleutel: METER_SLEUTEL,
     sql,
     naBoeking: (p) => boekingen.push(p),
-    meld: async (tekst) => {
+    // Wat na het antwoord loopt, wacht vraag() niet af: een melding die blijft hangen, houdt het antwoord niet op.
+    naAntwoord: (p) => void p,
+    meld: (tekst) => {
       meldingen.push(tekst);
+      return chat.hangt ? new Promise<void>(() => {}) : Promise.resolve();
+    },
+    pauze: async (ms) => {
+      pauzes.push(ms);
+      await chat.naPauze?.();
     },
   };
   // Een boeking hoort bij een klant in platform.klanten (foreign key).

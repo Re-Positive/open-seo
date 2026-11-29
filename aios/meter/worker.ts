@@ -32,6 +32,7 @@ export default {
       meterSleutel: env.METER_SLEUTEL,
       sql,
       naBoeking: (boeking) => ctx.waitUntil(boeking.finally(() => sql.end())),
+      naAntwoord: (werk) => ctx.waitUntil(werk),
       meld: async (tekst) => {
         const r = await fetch(env.CHAT_WEBHOOK, {
           method: "POST",

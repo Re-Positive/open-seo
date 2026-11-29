@@ -16,8 +16,13 @@ export type MeterOmgeving = {
   sql: Sql;
   // Boeken gebeurt na het antwoord (ctx.waitUntil in de Worker), zodat grote antwoorden doorstromen.
   naBoeking(boeking: Promise<unknown>): void;
+  // Ander werk na het antwoord (ook ctx.waitUntil): een melding bij een weigering, zodat een trage of haperende
+  // Google Chat het antwoord aan open-seo niet ophoudt.
+  naAntwoord(werk: Promise<unknown>): void;
   // Een melding naar Google Chat: een fout in de opzet (geen Maandgrens, betaald maar niet geboekt).
   meld(tekst: string): Promise<void>;
+  // Alleen voor toetsen: de pauze vóór een nieuwe poging om te boeken. Standaard een echte timer.
+  pauze?(ms: number): Promise<void>;
 };
 
 type Taak = { id?: unknown; cost?: unknown };
@@ -181,34 +186,46 @@ async function regelsVan(antwoord: Response): Promise<Regel[]> {
   return regels;
 }
 
-// Boekt elke regel via platform.boek_voor, met één herhaling (zelfde sleutel, dus niet dubbel). Lukt het dan nog niet,
-// dan is er betaald zonder boeking: de log en Google Chat zeggen het.
+// De pauzes vóór de tweede en de derde poging om te boeken: een korte hapering van de database (Hyperdrive die opnieuw
+// verbindt) gaat zo meestal voorbij. Meer niet: het loopt na het antwoord, binnen de tijd die waitUntil de Worker geeft.
+export const BOEKPAUZES = [250, 1000];
+const wacht = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// Boekt elke regel via platform.boek_voor, en bij een fout nog twee keer na een pauze (zelfde sleutel, dus niet dubbel).
+// Lukt het dan nog niet, dan is er betaald zonder boeking en is die boeking zoek: de log en Google Chat geven alles om hem
+// met de hand na te boeken (klant, endpoint, bedrag, taak, sleutel en tijd, plus de aanroep zelf).
 async function boek(
   antwoord: Response,
   clientId: string,
   endpoint: string,
   o: MeterOmgeving,
 ) {
+  const pauze = o.pauze ?? wacht;
   for (const r of await regelsVan(antwoord)) {
+    const tijd = new Date().toISOString();
     const boekEen = () =>
       o.sql`select platform.boek_voor(${clientId}, 'seo', ${endpoint}, ${r.bedrag}::numeric, ${r.taak}, false, ${r.sleutel})`;
-    try {
-      await boekEen();
-    } catch {
+    let fout: unknown = null;
+    for (let poging = 0; poging <= BOEKPAUZES.length; poging++) {
+      if (poging > 0) await pauze(BOEKPAUZES[poging - 1]);
       try {
         await boekEen();
-      } catch (fout) {
-        console.error(
-          `grootboek: ${endpoint} voor ${clientId} kostte ${r.bedrag} dollar maar is niet geboekt:`,
-          fout,
-        );
-        await meldOpzet(
-          o,
-          `boek:${r.sleutel}`,
-          `AI OS SEO: een DataForSEO-call van klant ${clientId} op ${endpoint} kostte ${r.bedrag} dollar, maar staat niet in het grootboek (${(fout as Error).message}). Een mens loopt dit na.`,
-        );
+        fout = null;
+        break;
+      } catch (e) {
+        fout = e;
       }
     }
+    if (fout === null) continue;
+    const q = (s: string | null) => (s === null ? "null" : `'${s.replaceAll("'", "''")}'`);
+    const naboeken = `select platform.boek_voor(${q(clientId)}, 'seo', ${q(endpoint)}, ${r.bedrag}, ${q(r.taak)}, false, ${q(r.sleutel)})`;
+    const wat = `klant ${clientId}, endpoint ${endpoint}, bedrag ${r.bedrag} dollar, taak ${r.taak ?? "geen"}, sleutel ${r.sleutel}, tijd ${tijd}`;
+    console.error(`grootboek: niet geboekt na ${BOEKPAUZES.length + 1} pogingen (${wat}):`, fout);
+    await meldOpzet(
+      o,
+      `boek:${r.sleutel}`,
+      `AI OS SEO: een DataForSEO-call is betaald maar staat niet in het grootboek, ook niet na ${BOEKPAUZES.length + 1} pogingen (${(fout as Error).message}). ${wat}. Met de hand naboeken als eigenaar (dezelfde sleutel boekt niet dubbel): ${naboeken}`,
+    );
   }
 }
 
@@ -236,27 +253,34 @@ export async function meter(req: Request, o: MeterOmgeving): Promise<Response> {
       w = await toets(o, clientId, pad);
     } catch (fout) {
       // De rol mag niet, of de database is weg: niet doorlaten, en niet stil.
+      // De melding na het antwoord (naAntwoord): ligt Google Chat ook plat, dan wacht open-seo daar niet op.
       console.error(`maandgrens: toets voor ${clientId} op ${pad} mislukt:`, fout);
-      await meldOpzet(
-        o,
-        `toets:${clientId}:${(fout as Error).message}`,
-        `AI OS SEO: de meter kon de Maandgrens van klant ${clientId} niet toetsen (${(fout as Error).message}). Betaalde zoekacties van die klant gaan niet door.`,
+      o.naAntwoord(
+        meldOpzet(
+          o,
+          `toets:${clientId}:${(fout as Error).message}`,
+          `AI OS SEO: de meter kon de Maandgrens van klant ${clientId} niet toetsen (${(fout as Error).message}). Betaalde zoekacties van die klant gaan niet door.`,
+        ),
       );
       return geweigerd();
     }
     if (w) {
       console.warn(`maandgrens: ${clientId} geweigerd op ${pad} (${w})`);
       if (w === "geen_maandgrens")
-        await meldOpzet(
-          o,
-          `${w}:${clientId}`,
-          `AI OS SEO: klant ${clientId} heeft geen Maandgrens voor SEO, dus gaan zijn betaalde zoekacties niet door. Zet er een met platform/db/maandgrens.sh.`,
+        o.naAntwoord(
+          meldOpzet(
+            o,
+            `${w}:${clientId}`,
+            `AI OS SEO: klant ${clientId} heeft geen Maandgrens voor SEO, dus gaan zijn betaalde zoekacties niet door. Zet er een met platform/db/maandgrens.sh.`,
+          ),
         );
       if (w === "onbekende_handeling")
-        await meldOpzet(
-          o,
-          `${w}:${pad}`,
-          `AI OS SEO: ${pad} heeft geen handeling in platform.handelingen, dus gaat hij niet door. Voeg een rij toe.`,
+        o.naAntwoord(
+          meldOpzet(
+            o,
+            `${w}:${pad}`,
+            `AI OS SEO: ${pad} heeft geen handeling in platform.handelingen, dus gaat hij niet door. Voeg een rij toe.`,
+          ),
         );
       return geweigerd();
     }

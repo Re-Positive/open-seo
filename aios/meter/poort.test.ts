@@ -3,8 +3,8 @@
 // alleen naar de log. Draaien: npm test (in aios/meter), met AIOS_BEHEER naar een checkout met platform/014.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { klanttoken } from "./meter.ts";
-import { METER_SLEUTEL, eigenaar, gezien, heeftPostgres, meldingen, vraag } from "./testopzet.ts";
+import { BOEKPAUZES, klanttoken } from "./meter.ts";
+import { METER_SLEUTEL, chat, eigenaar, gezien, heeftPostgres, meldingen, pauzes, vraag } from "./testopzet.ts";
 
 const BETAALD = "/v3/serp/google/organic/live/advanced";
 
@@ -101,6 +101,7 @@ test(
   async () => {
     const token = await klant("poort5", 5);
     meldingen.length = 0;
+    pauzes.length = 0;
     await eigenaar`revoke execute on function platform.boek_voor(text, text, text, numeric, text, boolean, text) from seo_meter`;
     try {
       assert.equal((await vraag(BETAALD, token)).status, 200);
@@ -109,6 +110,61 @@ test(
     }
     assert.equal((await regels("poort5")).length, 0);
     assert.equal(meldingen.length, 2, "een per taak");
-    assert.match(meldingen[0], /poort5.*kostte 0.0101 dollar, maar staat niet in het grootboek/s);
+    assert.deepEqual(pauzes.splice(0), [...BOEKPAUZES, ...BOEKPAUZES], "per taak een pauze vóór elke nieuwe poging");
+    // De melding heeft alles om met de hand na te boeken, en die aanroep boekt precies de regel die ontbrak.
+    const m = meldingen[0];
+    assert.match(m, /betaald maar staat niet in het grootboek/);
+    assert.match(m, new RegExp(`klant poort5, endpoint ${BETAALD}, bedrag 0.0101 dollar, taak taak-1, sleutel meter:[0-9a-f-]{36}:0, tijd \\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z`));
+    const naboeken = m.match(/(select platform\.boek_voor\(.*\))$/)?.[1];
+    assert.ok(naboeken, "de aanroep om na te boeken staat in de melding");
+    await eigenaar.unsafe(naboeken);
+    await eigenaar.unsafe(naboeken);
+    const r = await regels("poort5");
+    assert.deepEqual(r.map((x) => [x.endpoint, x.bedrag, x.taak_id]), [[BETAALD, "0.010100", "taak-1"]]);
+    assert.equal(r[0].sleutel, m.match(/sleutel (meter:\S+),/)?.[1]);
+  },
+);
+
+test(
+  "een boeking die één keer hapert, lukt na de pauze: geen melding, niets dubbel",
+  { skip: !heeftPostgres },
+  async () => {
+    const token = await klant("poort6", 5);
+    meldingen.length = 0;
+    pauzes.length = 0;
+    await eigenaar`revoke execute on function platform.boek_voor(text, text, text, numeric, text, boolean, text) from seo_meter`;
+    // In de eerste pauze komt de database terug.
+    chat.naPauze = () => eigenaar`grant execute on function platform.boek_voor(text, text, text, numeric, text, boolean, text) to seo_meter`;
+    try {
+      assert.equal((await vraag(BETAALD, token)).status, 200);
+    } finally {
+      chat.naPauze = null;
+      await eigenaar`grant execute on function platform.boek_voor(text, text, text, numeric, text, boolean, text) to seo_meter`;
+    }
+    assert.deepEqual(pauzes.splice(0), [BOEKPAUZES[0]]);
+    assert.deepEqual(meldingen, []);
+    assert.deepEqual((await regels("poort6")).map((x) => x.bedrag), ["0.010100", "0.020000"]);
+  },
+);
+
+test(
+  "de toets kan niet en Google Chat antwoordt niet: open-seo krijgt toch meteen zijn 401",
+  { skip: !heeftPostgres },
+  async () => {
+    const token = await klant("poort7", 5);
+    meldingen.length = 0;
+    chat.hangt = true;
+    await eigenaar`revoke execute on function platform.toets_voor(text, text, text, numeric) from seo_meter`;
+    try {
+      const traag = new Promise<never>((_, nee) => setTimeout(() => nee(new Error("het antwoord wachtte op de melding")), 2000).unref());
+      assert.equal((await Promise.race([vraag(BETAALD, token), traag])).status, 401);
+      // Een klant zonder grens net zo.
+      const zonder = await klant("poort7b", null);
+      assert.equal((await Promise.race([vraag(BETAALD, zonder), traag])).status, 401);
+    } finally {
+      chat.hangt = false;
+      await eigenaar`grant execute on function platform.toets_voor(text, text, text, numeric) to seo_meter`;
+    }
+    assert.equal(meldingen.length, 2, "de meldingen gingen wel op weg");
   },
 );
