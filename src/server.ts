@@ -27,6 +27,10 @@ import { sweepDubReferredOrganizations } from "@/server/referrals/dub";
 import { maybeSendSelfHostHeartbeat } from "@/server/lib/self-host-telemetry";
 import { handleGdprStorageErasure } from "@/server/gdpr/storage-erasure";
 import { GDPR_STORAGE_ERASURE_PATH } from "@/shared/gdpr-erasure";
+import {
+  AIOS_KOPPELINGEN_PAD,
+  handleAiosKoppelingen,
+} from "@/server/aios/koppelingen";
 
 const startHandler = createStartHandler(defaultStreamHandler);
 
@@ -150,6 +154,11 @@ function handleFetch(
       ({ handleAiVisibilityDownload }) =>
         handleAiVisibilityDownload(publicRequest),
     );
+  }
+
+  // AI OS (Re:Positive): the connections of a project at a fixed address (src/server/aios/koppelingen.ts).
+  if (pathname === AIOS_KOPPELINGEN_PAD) {
+    return handleAiosKoppelingen(publicRequest);
   }
 
   if (pathname === GDPR_STORAGE_ERASURE_PATH) {
