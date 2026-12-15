@@ -29,6 +29,16 @@ Spec: Re-Positive/seo-engine#12.
    `servicetoken-<common_name>`. De Access-policy blijft de grens. Een derde aanpassing, buiten de twee
    uit de spec: besloten door Donny op 19 oktober 2026, omdat `local_noauth` achter Access de app zelf
    niets meer liet toetsen.
+4. **Koppelingen op een vast adres** (`schil: koppelingen op een vast adres`, Resketch-ai/werk#970). De pagina
+   Koppelingen van de AI OS toont Search Console, Analytics en de crawler-toegang van een project en
+   bedient ze (koppelen, property wisselen, loskoppelen, crawler-signatuur opslaan of weghalen). open-seo
+   kent die stand alleen via serverfuncties met een id dat per build verandert; daarom staat er nu één vast
+   JSON-adres, `/seo/api/aios/koppelingen` (GET `?project=`, POST met een `actie`). Alles staat in eigen
+   bestanden (`src/server/aios/koppelingen.ts` en de toets ernaast) en hergebruikt hun services ongewijzigd;
+   in hun code staat alleen de doorverwijzing in `src/server.ts` (drie regels plus de import). Dezelfde
+   toetsen als de serverfuncties: een gebruiker (het servicetoken), het project van zijn organisatie, en
+   `integration: manage` voor elke wijziging. Signatuurwaarden komen nooit in een antwoord. Besloten door
+   Donny op 14 december 2026 (ADR-0007 in Resketch-ai/ai-os-beheer).
 
 ## Uitrol
 
