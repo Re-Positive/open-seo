@@ -46,9 +46,11 @@ Spec: Re-Positive/seo-engine#12.
    waar het eigen 28-dagenvenster van open-seo eindigt (met de vertraging van Search Console). Het adres leest
    alleen: geen wijziging, dus geen `integration: manage`, wel een gebruiker en het project van zijn
    organisatie. Het hergebruikt `GscService.getPerformance` ongewijzigd, met hoogstens 25.000 rijen (het
-   maximum van Google per aanroep). Eigen bestanden (`src/server/aios/zoekprestaties.ts` en de toets ernaast);
+   maximum van Google per aanroep; `afgekapt` is true als die grens bereikt is). Eigen
+   bestanden (`src/server/aios/zoekprestaties.ts` en de toets ernaast);
    in hun code alleen de doorverwijzing in `src/server.ts`. Foutcodes: `GSC_NIET_GEKOPPELD`,
-   `GSC_OPNIEUW_KOPPELEN`, `GSC_NIET_INGESTELD` (409) en `GSC_FOUT` (502).
+   `GSC_OPNIEUW_KOPPELEN` (ook bij een property die weg is), `GSC_NIET_INGESTELD` (ook als de API uit staat in het
+   Cloud-project) (409) en `GSC_FOUT` (502).
 
 ## Uitrol
 

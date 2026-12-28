@@ -39,6 +39,7 @@ const vraag = (query = "?project=p1", method = "GET") =>
   handleAiosZoekprestaties(new Request(`${ADRES}${query}`, { method }));
 type Antwoord = {
   property: string;
+  afgekapt: boolean;
   van: string;
   tot: string;
   rijen: unknown[];
@@ -82,6 +83,7 @@ describe("aios zoekprestaties", () => {
       ok: true,
       property: "sc-domain:lumenix-beamers.nl",
     });
+    expect(body.afgekapt).toBe(false);
     expect(body.rijen).toEqual([
       {
         zoekvraag: "beamer kopen",
@@ -128,6 +130,12 @@ describe("aios zoekprestaties", () => {
     [new GscNotConnectedError("p1"), 409, "GSC_NIET_GEKOPPELD"],
     [new GscTokenError("verlopen"), 409, "GSC_OPNIEUW_KOPPELEN"],
     [new GscApiError(403, "ingetrokken"), 409, "GSC_OPNIEUW_KOPPELEN"],
+    [new GscApiError(404, "property weg"), 409, "GSC_OPNIEUW_KOPPELEN"],
+    [
+      new GscApiError(403, "uit", "SERVICE_DISABLED"),
+      409,
+      "GSC_NIET_INGESTELD",
+    ],
     [new GscApiError(429, "te veel"), 502, "GSC_FOUT"],
     [new Error("stuk"), 500, "INTERNAL_ERROR"],
   ])("vertaalt %o", async (fout, status, code) => {

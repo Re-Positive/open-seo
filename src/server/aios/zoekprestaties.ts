@@ -83,6 +83,8 @@ export async function handleAiosZoekprestaties(
     return json({
       ok: true,
       property: result.siteUrl,
+      // Google gives at most MAX_RIJEN rows per call; at the limit the tail with few impressions is missing.
+      afgekapt: result.rows.length >= MAX_RIJEN,
       van: result.request.startDate,
       tot: result.request.endDate,
       rijen: result.rows.map((r) => ({
@@ -98,12 +100,14 @@ export async function handleAiosZoekprestaties(
   } catch (err) {
     if (err instanceof GscNotConnectedError)
       return fout(409, "GSC_NIET_GEKOPPELD");
-    // Same reading as GscService.isExpectedGrantFailure: no token, or Google refused the grant.
+    // The Search Console API is off in the Google Cloud project of the installation: a setup fault, not the grant.
+    if (err instanceof GscApiError && err.apiDisabled)
+      return fout(409, "GSC_NIET_INGESTELD");
+    // No token, Google refused the grant (401, 403), or the property is gone (404): connect again.
     if (
       err instanceof GscTokenError ||
       (err instanceof GscApiError &&
-        !err.apiDisabled &&
-        (err.status === 401 || err.status === 403))
+        (err.status === 401 || err.status === 403 || err.status === 404))
     )
       return fout(409, "GSC_OPNIEUW_KOPPELEN");
     if (err instanceof GscApiError) return fout(502, "GSC_FOUT");
