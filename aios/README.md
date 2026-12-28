@@ -39,6 +39,18 @@ Spec: Re-Positive/seo-engine#12.
    toetsen als de serverfuncties: een gebruiker (het servicetoken), het project van zijn organisatie, en
    `integration: manage` voor elke wijziging. Signatuurwaarden komen nooit in een antwoord. Besloten door
    Donny op 14 december 2026 (ADR-0007 in Resketch-ai/ai-os-beheer).
+5. **Zoekprestaties op een vast adres** (`schil: zoekprestaties uit Search Console op een vast adres`,
+   Resketch-ai/werk#1163). De wekelijkse keyword research van de SEO-motor draait centraal en leest hier per
+   project de zoekvragen uit Search Console: GET `/seo/api/aios/zoekprestaties?project=&dagen=` (1 tot 90,
+   standaard 28) geeft per zoekvraag en pagina de klikken, vertoningen en positie, in een venster dat eindigt
+   waar het eigen 28-dagenvenster van open-seo eindigt (met de vertraging van Search Console). Het adres leest
+   alleen: geen wijziging, dus geen `integration: manage`, wel een gebruiker en het project van zijn
+   organisatie. Het hergebruikt `GscService.getPerformance` ongewijzigd, met hoogstens 25.000 rijen (het
+   maximum van Google per aanroep; `afgekapt` is true als die grens bereikt is). Eigen
+   bestanden (`src/server/aios/zoekprestaties.ts` en de toets ernaast);
+   in hun code alleen de doorverwijzing in `src/server.ts`. Foutcodes: `GSC_NIET_GEKOPPELD`,
+   `GSC_OPNIEUW_KOPPELEN` (ook bij een property die weg is), `GSC_NIET_INGESTELD` (ook als de API uit staat in het
+   Cloud-project) (409) en `GSC_FOUT` (502).
 
 ## Uitrol
 

@@ -31,6 +31,10 @@ import {
   AIOS_KOPPELINGEN_PAD,
   handleAiosKoppelingen,
 } from "@/server/aios/koppelingen";
+import {
+  AIOS_ZOEKPRESTATIES_PAD,
+  handleAiosZoekprestaties,
+} from "@/server/aios/zoekprestaties";
 
 const startHandler = createStartHandler(defaultStreamHandler);
 
@@ -159,6 +163,11 @@ function handleFetch(
   // AI OS (Re:Positive): the connections of a project at a fixed address (src/server/aios/koppelingen.ts).
   if (pathname === AIOS_KOPPELINGEN_PAD) {
     return handleAiosKoppelingen(publicRequest);
+  }
+
+  // AI OS (Re:Positive): Search Console rows of a project at a fixed address (src/server/aios/zoekprestaties.ts).
+  if (pathname === AIOS_ZOEKPRESTATIES_PAD) {
+    return handleAiosZoekprestaties(publicRequest);
   }
 
   if (pathname === GDPR_STORAGE_ERASURE_PATH) {
